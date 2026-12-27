@@ -1,3 +1,6 @@
+%{!?srcroot: %define srcroot %{_builddir}}
+%define debug_package %{nil}
+
 Name:           lufus
 Version:        0.2.0
 Release:        1%{?dist}
@@ -15,20 +18,21 @@ GTK4 + libadwaita GUI, headless CLI, Polkit-isolated privileged helper, and
 standalone native Linux bcdboot, bcdedit, and dism utilities for Windows To Go.
 
 %build
+cd %{srcroot}
 cargo build --release --workspace
 cargo build --release -p lufus-gui --features gtk4
 
 %install
-install -Dm755 target/release/lufus %{buildroot}%{_bindir}/lufus
-install -Dm755 target/release/lufus-gui %{buildroot}%{_bindir}/lufus-gui
-install -Dm755 target/release/bcdboot %{buildroot}%{_bindir}/bcdboot
-install -Dm755 target/release/bcdedit %{buildroot}%{_bindir}/bcdedit
-install -Dm755 target/release/dism %{buildroot}%{_bindir}/dism
-install -Dm755 target/release/lufus-helper %{buildroot}%{_libexecdir}/lufus-helper
-install -Dm644 polkit/org.lufus.helper.policy %{buildroot}%{_datadir}/polkit-1/actions/org.lufus.helper.policy
-install -Dm644 packaging/org.lufus.Lufus.desktop %{buildroot}%{_datadir}/applications/org.lufus.Lufus.desktop
+install -Dm755 %{srcroot}/target/release/lufus %{buildroot}%{_bindir}/lufus
+install -Dm755 %{srcroot}/target/release/lufus-gui %{buildroot}%{_bindir}/lufus-gui
+install -Dm755 %{srcroot}/target/release/bcdboot %{buildroot}%{_bindir}/bcdboot
+install -Dm755 %{srcroot}/target/release/bcdedit %{buildroot}%{_bindir}/bcdedit
+install -Dm755 %{srcroot}/target/release/dism %{buildroot}%{_bindir}/dism
+install -Dm755 %{srcroot}/target/release/lufus-helper %{buildroot}%{_libexecdir}/lufus-helper
+install -Dm644 %{srcroot}/polkit/org.lufus.helper.policy %{buildroot}%{_datadir}/polkit-1/actions/org.lufus.helper.policy
+install -Dm644 %{srcroot}/packaging/org.lufus.Lufus.desktop %{buildroot}%{_datadir}/applications/org.lufus.Lufus.desktop
 install -dm755 %{buildroot}%{_datadir}/lufus
-cp -r resources %{buildroot}%{_datadir}/lufus/resources
+cp -r %{srcroot}/resources %{buildroot}%{_datadir}/lufus/resources
 
 %files
 %{_bindir}/lufus

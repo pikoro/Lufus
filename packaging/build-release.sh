@@ -46,13 +46,13 @@ else
       -czf "${DIST}/lufus-${VERSION}-source.tar.gz" .
 fi
 
-# 4. Build .rpm if rpmbuild is available
-if command -v rpmbuild >/dev/null 2>&1; then
+# 4. Build .rpm only on RPM-based distros when rpmbuild is available (and not skipped)
+if [[ "${SKIP_RPM:-0}" != "1" ]] && command -v rpmbuild >/dev/null 2>&1 && grep -qiE 'ID(_LIKE)?=.*(fedora|rhel|centos|suse)' /etc/os-release 2>/dev/null; then
   mkdir -p "${HOME}/rpmbuild"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
-  rpmbuild -bb --define "_topdir ${HOME}/rpmbuild" --define "_builddir ${ROOT}" packaging/lufus.spec
+  rpmbuild -bb --define "_topdir ${HOME}/rpmbuild" --define "srcroot ${ROOT}" packaging/lufus.spec
   cp "${HOME}/rpmbuild/RPMS"/*/*.rpm "${DIST}/"
 else
-  echo "Note: rpmbuild not installed locally — .rpm will be built automatically by .github/workflows/release.yml on tag push."
+  echo "Note: skipping local .rpm build (built on Fedora by .github/workflows/release.yml)."
 fi
 
 # 5. Checksums
