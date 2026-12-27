@@ -4,6 +4,10 @@
 
 **Lufus** is a native Linux Rust port of Rufus 4.16 with a shared core powering both a GTK4 + libadwaita GUI and a headless CLI, plus standalone native Linux implementations of **`bcdboot`**, **`bcdedit`**, and **`dism`** for full **Windows To Go** creation on Linux.
 
+<p align="center">
+  <img src="docs/lufus-main.png" alt="Lufus Main GUI Window" width="460" />
+</p>
+
 ## Workspace Crates
 
 | Crate | Role |
