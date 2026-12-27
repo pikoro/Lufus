@@ -1,7 +1,7 @@
 use lufus_core::{LinuxDistroPreset, LinuxPreconfigOptions, LufusError, Result};
 use lufus_iso::escape_label_spaces;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -12,6 +12,7 @@ static MOUNT_SEQ: AtomicU64 = AtomicU64::new(1);
 pub struct MountGuard {
     path: PathBuf,
     mounted: bool,
+    read_only: bool,
 }
 
 impl MountGuard {
@@ -20,6 +21,7 @@ impl MountGuard {
         let dir = std::env::temp_dir().join(format!("lufus_{prefix}_{}_{seq}", std::process::id()));
         fs::create_dir_all(&dir)?;
 
+        let read_only = options.iter().any(|&o| o == "ro");
         let mut cmd = Command::new("mount");
         if !options.is_empty() {
             cmd.arg("-o").arg(options.join(","));
@@ -39,6 +41,7 @@ impl MountGuard {
         Ok(Self {
             path: dir,
             mounted: true,
+            read_only,
         })
     }
 
@@ -46,12 +49,14 @@ impl MountGuard {
         &self.path
     }
 
-    /// Flush buffers and unmount cleanly, returning an error if `umount` fails.
+    /// Flush buffers (for writable mounts) and unmount cleanly, returning an error if `umount` fails.
     pub fn unmount(mut self) -> Result<()> {
         if !self.mounted {
             return Ok(());
         }
-        let _ = Command::new("sync").status();
+        if !self.read_only {
+            let _ = Command::new("sync").status();
+        }
         let out = Command::new("umount").arg(&self.path).output()?;
         self.mounted = false;
         if !out.status.success() {
@@ -71,7 +76,9 @@ impl MountGuard {
 impl Drop for MountGuard {
     fn drop(&mut self) {
         if self.mounted {
-            let _ = Command::new("sync").status();
+            if !self.read_only {
+                let _ = Command::new("sync").status();
+            }
             let ok = Command::new("umount")
                 .arg(&self.path)
                 .status()
@@ -83,6 +90,57 @@ impl Drop for MountGuard {
             self.mounted = false;
         }
     }
+}
+
+/// Read kernel `Dirty + Writeback` KiB from `/proc/meminfo` for live USB flush progress.
+fn read_dirty_kib() -> u64 {
+    let Ok(text) = fs::read_to_string("/proc/meminfo") else {
+        return 0;
+    };
+    let mut dirty = 0u64;
+    for line in text.lines() {
+        if line.starts_with("Dirty:") || line.starts_with("Writeback:") {
+            if let Some(val) = line.split_whitespace().nth(1).and_then(|s| s.parse::<u64>().ok()) {
+                dirty = dirty.saturating_add(val);
+            }
+        }
+    }
+    dirty
+}
+
+/// Flush filesystem caches for `mount_path` while reporting live remaining MiB progress.
+pub fn sync_with_progress<F>(mount_path: &Path, mut on_progress: F)
+where
+    F: FnMut(f32, f64),
+{
+    let initial_kib = read_dirty_kib().max(1);
+    let path_owned = mount_path.to_path_buf();
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let done_bg = std::sync::Arc::clone(&done);
+
+    let handle = std::thread::spawn(move || {
+        // `sync -f <mount_path>` flushes just the target filesystem when supported
+        let ok = Command::new("sync")
+            .arg("-f")
+            .arg(&path_owned)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !ok {
+            let _ = Command::new("sync").status();
+        }
+        done_bg.store(true, Ordering::Release);
+    });
+
+    while !done.load(Ordering::Acquire) {
+        let rem_kib = read_dirty_kib();
+        let frac = 1.0 - (rem_kib as f32 / initial_kib as f32).clamp(0.0, 1.0);
+        let rem_mib = rem_kib as f64 / 1024.0;
+        on_progress(frac, rem_mib);
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+
+    let _ = handle.join();
+    on_progress(1.0, 0.0);
 }
 
 /// Recursively calculate the total byte size of regular files under `dir`.
@@ -134,7 +192,7 @@ where
         &mut on_progress,
     )?;
 
-    on_progress(copied_bytes, total_bytes, "Finished copying ISO files");
+    on_progress(copied_bytes, total_bytes, "done");
     Ok((copied_files, copied_bytes))
 }
 
@@ -183,18 +241,35 @@ where
                 }
             }
         } else if meta.is_file() {
-            let n = fs::copy(&src_path, &dst_path)?;
-            *copied_bytes = copied_bytes.saturating_add(n);
+            let rel = src_path
+                .strip_prefix(src_root)
+                .unwrap_or(&src_path)
+                .to_string_lossy()
+                .into_owned();
+            let mut reader = fs::File::open(&src_path)?;
+            let mut writer = fs::File::create(&dst_path)?;
+            let mut buf = vec![0u8; 1024 * 1024]; // 1 MiB chunks for smooth progress
+            let mut since_sync = 0usize;
+            loop {
+                let n = reader.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                writer.write_all(&buf[..n])?;
+                since_sync += n;
+                if since_sync >= 32 * 1024 * 1024 {
+                    let _ = writer.sync_data();
+                    since_sync = 0;
+                }
+                *copied_bytes = copied_bytes.saturating_add(n as u64);
+                if copied_bytes.saturating_sub(*last_reported_bytes) >= 2 * 1024 * 1024 {
+                    *last_reported_bytes = *copied_bytes;
+                    on_progress(*copied_bytes, total_bytes, &rel);
+                }
+            }
             *copied_files += 1;
-
-            if copied_bytes.saturating_sub(*last_reported_bytes) >= 4 * 1024 * 1024
-                || *copied_files % 100 == 0
-            {
+            if *copied_files % 50 == 0 {
                 *last_reported_bytes = *copied_bytes;
-                let rel = src_path
-                    .strip_prefix(src_root)
-                    .unwrap_or(&src_path)
-                    .to_string_lossy();
                 on_progress(*copied_bytes, total_bytes, &rel);
             }
         }

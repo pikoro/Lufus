@@ -2,7 +2,7 @@
 %define debug_package %{nil}
 
 Name:           lufus
-Version:        0.2.1
+Version:        0.2.2
 Release:        1%{?dist}
 Summary:        Native Linux port of Rufus 4.16 in Rust (with bcdboot, bcdedit, dism & Windows To Go)
 License:        GPL-3.0-or-later

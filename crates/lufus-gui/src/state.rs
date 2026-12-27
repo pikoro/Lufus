@@ -152,12 +152,9 @@ impl GuiState {
                         FileSystem::LargeFat32
                     };
                 } else {
-                    // Linux / UEFI ISOs: Large FAT32 is universally UEFI-bootable (or exFAT if >4 GiB)
-                    self.filesystem = if rep.has_large_file_gt_4gb {
-                        FileSystem::ExFat
-                    } else {
-                        FileSystem::LargeFat32
-                    };
+                    // Linux / UEFI ISOs: default to ext4 + FAT32 ESP (supports >4 GiB squashfs,
+                    // native GRUB2 ext2/ext4 driver, native initramfs support, and Secure Boot)
+                    self.filesystem = FileSystem::Ext4;
                     let lbl = rep.label.to_ascii_lowercase();
                     self.linux_preconfig.distro = Some(if lbl.contains("fedora") {
                         LinuxDistroPreset::FedoraKickstart
@@ -203,8 +200,14 @@ impl GuiState {
             None => BootSelection::NonBootable,
         };
 
+        let needs_linux_esp = self.selected_iso.is_some()
+            && !is_wtg
+            && matches!(
+                self.filesystem,
+                FileSystem::Ext2 | FileSystem::Ext3 | FileSystem::Ext4
+            );
         let extra_partitions = ExtraPartitions {
-            esp: is_wtg && self.partition_scheme == PartitionScheme::Gpt,
+            esp: (is_wtg && self.partition_scheme == PartitionScheme::Gpt) || needs_linux_esp,
             msr: is_wtg && self.partition_scheme == PartitionScheme::Gpt,
             uefi_ntfs: self.selected_iso.is_some()
                 && !is_wtg

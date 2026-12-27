@@ -12,7 +12,7 @@ pub use boot_records::{
 };
 pub use fat32::{compute_fat32_geometry, format_large_fat32, Fat32FormatOptions, Fat32Geometry};
 pub use freedos::{deploy_freedos, detect_dos_locale_from_env, dos_locale_for_lang, DosLocaleConfig};
-pub use mkfs::{format_partition_device, FormatPartitionOptions};
+pub use mkfs::{format_partition_device, sanitize_volume_label, FormatPartitionOptions};
 pub use syslinux::{install_syslinux, map_file_extents, FileExtent, SyslinuxVersion};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

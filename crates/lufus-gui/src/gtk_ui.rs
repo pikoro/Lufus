@@ -190,6 +190,7 @@ fn build_main_window(
     // Status & Start button
     let progress = gtk4::ProgressBar::new();
     progress.set_show_text(true);
+    progress.set_ellipsize(gtk4::pango::EllipsizeMode::End);
     progress.set_text(Some(&t("READY")));
 
     let start_btn = gtk4::Button::builder()
@@ -242,8 +243,9 @@ fn build_main_window(
             while let Ok(ev) = ev_rx.try_recv() {
                 match ev {
                     UiEvent::Progress { fraction, text } => {
-                        prog.set_fraction(fraction.clamp(0.0, 1.0));
-                        prog.set_text(Some(&text));
+                        let clamped = fraction.clamp(0.0, 1.0);
+                        prog.set_fraction(clamped);
+                        prog.set_text(Some(&format!("{:.0}% — {text}", clamped * 100.0)));
                     }
                     UiEvent::DownloadFinished(path) => {
                         let ready_txt = {
@@ -742,6 +744,10 @@ fn confirm_and_start_format(
     alert.choose(win_start, gtk4::gio::Cancellable::NONE, move |resp| {
         if resp == "proceed" {
             sbtn.set_sensitive(false);
+            let _ = tx.send(UiEvent::Progress {
+                fraction: 0.01,
+                text: "Requesting elevated privileges...".into(),
+            });
             let tx_bg = tx.clone();
             let req_bg = req.clone();
             std::thread::spawn(move || {

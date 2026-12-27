@@ -1,7 +1,7 @@
 mod deploy;
 
-use deploy::{apply_linux_preconfig, copy_tree_with_progress, MountGuard};
-use lufus_boot::{format_partition_device, FormatPartitionOptions};
+use deploy::{apply_linux_preconfig, copy_tree_with_progress, sync_with_progress, MountGuard};
+use lufus_boot::{format_partition_device, sanitize_volume_label, FormatPartitionOptions};
 use lufus_core::assets::find_resources_dir;
 use lufus_core::{BootSelection, FileSystem, FormatRequest, ProgressEvent, WindowsImageOption};
 use lufus_disk::{
@@ -217,7 +217,7 @@ fn execute_format<W: Write>(req: &FormatRequest, writer: &mut W) -> HelperMessag
     }
 
     // 4. Plan and apply MBR/GPT partition layout
-    emit_progress(writer, "partition", 20.0, "Writing partition table...");
+    emit_progress(writer, "partition", 3.0, "Writing partition table...");
     let layout = match plan_layout(
         req.partition_scheme,
         dev.size_bytes(),
@@ -268,7 +268,7 @@ fn execute_format<W: Write>(req: &FormatRequest, writer: &mut W) -> HelperMessag
         }
         match part.role {
             PartitionRole::Esp => {
-                emit_progress(writer, "format_esp", 42.0, "Formatting EFI System Partition...");
+                emit_progress(writer, "format_esp", 5.0, "Formatting EFI System Partition...");
                 let fopts = FormatPartitionOptions {
                     filesystem: FileSystem::Fat32,
                     label: "ESP".into(),
@@ -285,7 +285,7 @@ fn execute_format<W: Write>(req: &FormatRequest, writer: &mut W) -> HelperMessag
                 esp_part_dev = Some(part_dev);
             }
             PartitionRole::MainData => {
-                emit_progress(writer, "format", 48.0, "Formatting main partition...");
+                emit_progress(writer, "format", 7.0, "Formatting main partition...");
                 let fopts = FormatPartitionOptions {
                     filesystem: req.filesystem,
                     label: req.volume_label.clone(),
@@ -302,7 +302,7 @@ fn execute_format<W: Write>(req: &FormatRequest, writer: &mut W) -> HelperMessag
                 main_part_dev = Some(part_dev);
             }
             PartitionRole::Persistence => {
-                emit_progress(writer, "format_persist", 52.0, "Formatting persistence partition...");
+                emit_progress(writer, "format_persist", 9.0, "Formatting persistence partition...");
                 let fopts = FormatPartitionOptions {
                     filesystem: FileSystem::Ext4,
                     label: "persistence".into(),
@@ -329,13 +329,13 @@ fn execute_format<W: Write>(req: &FormatRequest, writer: &mut W) -> HelperMessag
             emit_progress(
                 writer,
                 "iso_scan",
-                54.0,
+                10.0,
                 &format!("Scanned ISO '{}' ({} files)", rep.label, rep.file_count),
             );
         }
 
         if let Some(ref part_dev) = main_part_dev {
-            emit_progress(writer, "mount", 55.0, "Mounting target partition...");
+            emit_progress(writer, "mount", 11.0, "Mounting target partition...");
             let usb_mnt = match MountGuard::mount(part_dev, &[], "usb") {
                 Ok(m) => m,
                 Err(e) => {
@@ -440,7 +440,7 @@ fn execute_format<W: Write>(req: &FormatRequest, writer: &mut W) -> HelperMessag
                 deploy_summary = " and deployed Windows To Go".into();
             } else {
                 // Standard ISO deployment (Linux or Standard Windows)
-                emit_progress(writer, "iso_copy", 56.0, "Copying ISO files to USB drive...");
+                emit_progress(writer, "iso_copy", 12.0, "Copying ISO files to USB drive...");
                 let copy_result = match MountGuard::mount(path, &["loop", "ro"], "iso") {
                     Ok(iso_mnt) => {
                         let res = copy_tree_with_progress(
@@ -448,9 +448,14 @@ fn execute_format<W: Write>(req: &FormatRequest, writer: &mut W) -> HelperMessag
                             usb_mnt.path(),
                             |done, total, rel| {
                                 let frac = (done as f32 / total as f32).clamp(0.0, 1.0);
-                                let pct = 56.0 + frac * 32.0; // 56% .. 88%
+                                let pct = 12.0 + frac * 73.0; // 12% .. 85%
                                 let done_mb = done as f64 / 1_048_576.0;
                                 let total_mb = total as f64 / 1_048_576.0;
+                                let msg = if rel == "done" {
+                                    format!("Copied {total_mb:.1} MiB — finalizing...")
+                                } else {
+                                    format!("Copying ISO ({done_mb:.1} / {total_mb:.1} MiB): {rel}")
+                                };
                                 let _ = write_message(
                                     writer,
                                     &HelperMessage::Progress(ProgressEvent {
@@ -458,9 +463,7 @@ fn execute_format<W: Write>(req: &FormatRequest, writer: &mut W) -> HelperMessag
                                         percent: pct,
                                         bytes_done: done,
                                         bytes_total: Some(total),
-                                        message: format!(
-                                            "Copying ISO ({done_mb:.1} / {total_mb:.1} MiB): {rel}"
-                                        ),
+                                        message: msg,
                                     }),
                                 );
                             },
@@ -485,14 +488,15 @@ fn execute_format<W: Write>(req: &FormatRequest, writer: &mut W) -> HelperMessag
                 };
 
                 // Patch bootloader configs (volume label, RHEL inst.stage2=, persistence)
-                emit_progress(writer, "fix_config", 89.0, "Patching bootloader configurations...");
+                emit_progress(writer, "fix_config", 86.0, "Patching bootloader configurations...");
+                let effective_usb_label = sanitize_volume_label(req.filesystem, &req.volume_label);
                 let mut modified_files = Vec::new();
                 let fix_opts = FixConfigOptions {
                     iso_label: iso_report
                         .as_ref()
                         .map(|r| r.label.clone())
                         .unwrap_or_default(),
-                    usb_label: req.volume_label.clone(),
+                    usb_label: effective_usb_label.clone(),
                     persistence_style: if req.extra_partitions.persistence_size_bytes > 0 {
                         iso_report
                             .as_ref()
@@ -506,15 +510,50 @@ fn execute_format<W: Write>(req: &FormatRequest, writer: &mut W) -> HelperMessag
                     modified_files.append(&mut patched);
                 }
 
+                // Populate separate FAT32 EFI System Partition (e.g. for ext4 Linux ISOs)
+                if let Some(ref esp_dev) = esp_part_dev {
+                    emit_progress(writer, "esp_copy", 87.0, "Copying UEFI bootloaders to EFI System Partition...");
+                    let esp_mnt = match MountGuard::mount(esp_dev, &[], "esp") {
+                        Ok(g) => g,
+                        Err(e) => {
+                            return HelperMessage::Error {
+                                code: "mount_esp_failed".into(),
+                                message: format!("failed to mount ESP {}: {e}", esp_dev.display()),
+                            };
+                        }
+                    };
+                    let efi_src = if usb_mnt.path().join("EFI").is_dir() {
+                        Some(usb_mnt.path().join("EFI"))
+                    } else if usb_mnt.path().join("efi").is_dir() {
+                        Some(usb_mnt.path().join("efi"))
+                    } else {
+                        None
+                    };
+                    if let Some(src_efi) = efi_src {
+                        if let Err(e) = copy_tree_with_progress(&src_efi, &esp_mnt.path().join("EFI"), |_, _, _| {}) {
+                            return HelperMessage::Error {
+                                code: "esp_copy_failed".into(),
+                                message: format!("failed to copy EFI bootloaders to ESP: {e}"),
+                            };
+                        }
+                    }
+                    if let Err(e) = esp_mnt.unmount() {
+                        return HelperMessage::Error {
+                            code: "unmount_esp_failed".into(),
+                            message: format!("failed to unmount ESP {}: {e}", esp_dev.display()),
+                        };
+                    }
+                }
+
                 // Apply Linux pre-configuration (autoinstall / Kickstart / Preseed)
                 if let Some(ref linux_cfg) = req.linux_preconfig {
                     emit_progress(
                         writer,
                         "linux_preconfig",
-                        91.0,
+                        88.0,
                         "Writing Linux pre-configuration (user/root/Wi-Fi)...",
                     );
-                    match apply_linux_preconfig(usb_mnt.path(), linux_cfg, &req.volume_label) {
+                    match apply_linux_preconfig(usb_mnt.path(), linux_cfg, &effective_usb_label) {
                         Ok(mut pre_mod) => modified_files.append(&mut pre_mod),
                         Err(e) => {
                             return HelperMessage::Error {
@@ -572,7 +611,16 @@ fn execute_format<W: Write>(req: &FormatRequest, writer: &mut W) -> HelperMessag
                 };
             }
 
-            emit_progress(writer, "sync", 97.0, "Flushing buffers and unmounting USB drive...");
+            emit_progress(writer, "sync", 90.0, "Flushing buffers to USB drive...");
+            sync_with_progress(usb_mnt.path(), |frac, rem_mib| {
+                let pct = 90.0 + frac * 9.0; // 90% .. 99%
+                let msg = if rem_mib > 0.5 {
+                    format!("Flushing buffers to USB drive ({rem_mib:.1} MiB remaining)...")
+                } else {
+                    "Unmounting USB drive...".into()
+                };
+                emit_progress(writer, "sync", pct, &msg);
+            });
             if let Err(e) = usb_mnt.unmount() {
                 return HelperMessage::Error {
                     code: "unmount_usb_failed".into(),
