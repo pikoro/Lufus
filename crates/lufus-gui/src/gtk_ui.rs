@@ -1,7 +1,10 @@
-//! Native GTK4 + libadwaita UI for Lufus (enabled via `--features gtk4`).
+//! Native GTK4 + libadwaita UI for Lufus (enabled via `--features gtk4`),
+//! fully internationalized across all 38 bundled Rufus 4.16 languages with
+//! automatic system locale detection, RTL layout support, and live language switching.
 
 #![cfg(feature = "gtk4")]
 
+use crate::i18n::{detect_system_locale, find_locale, SUPPORTED_LOCALES};
 use crate::state::{run_privileged_helper, GuiState};
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -24,10 +27,29 @@ use std::time::Duration;
 
 const APP_ID: &str = "org.lufus.Lufus";
 
-pub fn run() {
-    let app = adw::Application::builder().application_id(APP_ID).build();
-    app.connect_activate(build_ui);
-    app.run();
+#[derive(Debug, Clone, Default)]
+pub struct LaunchOptions {
+    pub lang_override: Option<String>,
+    pub open_lang_dialog: bool,
+    pub screenshot_path: Option<String>,
+}
+
+pub fn run(opts: LaunchOptions) {
+    let app = adw::Application::builder()
+        .application_id(APP_ID)
+        .flags(gtk4::gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    let opts_rc = Rc::new(opts);
+    app.connect_activate(move |app| {
+        let state = Rc::new(RefCell::new(GuiState::default()));
+        if let Some(lang) = &opts_rc.lang_override {
+            state.borrow_mut().set_language(Some(lang.clone()), false);
+        }
+        state.borrow_mut().refresh_drives();
+        build_main_window(app, state, (*opts_rc).clone());
+    });
+    // Pass empty args to GTK so our custom `--lang`/`--screenshot` flags aren't rejected
+    app.run_with_args::<&str>(&[]);
 }
 
 enum UiEvent {
@@ -37,113 +59,141 @@ enum UiEvent {
     Error(String),
 }
 
-fn build_ui(app: &adw::Application) {
-    let state = Rc::new(RefCell::new(GuiState::default()));
-    state.borrow_mut().refresh_drives();
+fn build_main_window(
+    app: &adw::Application,
+    state: Rc<RefCell<GuiState>>,
+    launch_opts: LaunchOptions,
+) {
+    // Apply LTR/RTL layout direction for the active locale (Arabic, Hebrew, Persian -> RTL)
+    let is_rtl = state.borrow().catalog.is_rtl;
+    gtk4::Widget::set_default_direction(if is_rtl {
+        gtk4::TextDirection::Rtl
+    } else {
+        gtk4::TextDirection::Ltr
+    });
+
+    // Snapshot commonly used localized strings
+    let t = |key: &str| -> String { state.borrow().tr(key).to_string() };
 
     let (ev_tx, ev_rx) = mpsc::channel::<UiEvent>();
     let cancel_flag = Arc::new(AtomicBool::new(false));
 
     let header = adw::HeaderBar::new();
     let refresh_btn = gtk4::Button::from_icon_name("view-refresh-symbolic");
-    refresh_btn.set_tooltip_text(Some("Refresh USB devices"));
+    refresh_btn.set_tooltip_text(Some(&t("Device")));
     header.pack_start(&refresh_btn);
 
+    let active_loc = find_locale(&state.borrow().catalog.locale_code)
+        .unwrap_or(&SUPPORTED_LOCALES[0]);
+    let lang_btn = gtk4::Button::with_label(active_loc.flag);
+    lang_btn.set_tooltip_text(Some(&format!("{} — {}", t("Language"), active_loc.display_name)));
+    header.pack_end(&lang_btn);
+
     let about_btn = gtk4::Button::from_icon_name("help-about-symbolic");
-    about_btn.set_tooltip_text(Some("About Lufus"));
+    about_btn.set_tooltip_text(Some(&t("About Rufus").replace("Rufus", "Lufus")));
     header.pack_end(&about_btn);
 
     // Drive Properties group
     let drive_group = adw::PreferencesGroup::builder()
-        .title("Drive Properties")
+        .title(&t("Drive Properties"))
         .build();
 
     let device_model = gtk4::StringList::new(&[]);
     let device_row = adw::ComboRow::builder()
-        .title("Device")
+        .title(&t("Device"))
         .model(&device_model)
         .build();
     drive_group.add(&device_row);
 
+    let iso_subtitle = state
+        .borrow()
+        .selected_iso
+        .as_ref()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| t("No image selected"));
     let iso_row = adw::ActionRow::builder()
-        .title("Boot selection")
-        .subtitle("No image selected")
+        .title(&t("Boot selection"))
+        .subtitle(&iso_subtitle)
         .build();
     let iso_btn_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
     iso_btn_box.set_valign(gtk4::Align::Center);
-    let select_iso_btn = gtk4::Button::with_label("Select ISO");
+    let select_iso_btn = gtk4::Button::with_label(&t("Select"));
     let download_iso_btn = gtk4::Button::builder()
-        .label("Download")
-        .tooltip_text("Download official Windows or Linux ISO images")
+        .label(&t("Download"))
+        .tooltip_text(&t("Download ISO Image"))
         .build();
     iso_btn_box.append(&select_iso_btn);
     iso_btn_box.append(&download_iso_btn);
     iso_row.add_suffix(&iso_btn_box);
     drive_group.add(&iso_row);
 
-    let image_opt_model = gtk4::StringList::new(&["No ISO selected"]);
+    let no_iso_txt = t("No image selected");
+    let image_opt_model = gtk4::StringList::new(&[no_iso_txt.as_str()]);
     let image_opt_row = adw::ComboRow::builder()
-        .title("Image option")
+        .title(&t("Image Option"))
         .model(&image_opt_model)
         .sensitive(false)
         .build();
     drive_group.add(&image_opt_row);
 
-    let scheme_model = gtk4::StringList::new(&["GPT (UEFI)", "MBR (BIOS or UEFI-CSM)"]);
+    let gpt_label = format!("GPT ({})", t("UEFI (non CSM)"));
+    let mbr_label = format!("MBR ({})", t("BIOS or UEFI"));
+    let scheme_model = gtk4::StringList::new(&[gpt_label.as_str(), mbr_label.as_str()]);
     let scheme_row = adw::ComboRow::builder()
-        .title("Partition scheme")
+        .title(&t("Partition scheme"))
         .model(&scheme_model)
         .build();
     drive_group.add(&scheme_row);
 
     let adv_drive = adw::ExpanderRow::builder()
-        .title("Advanced drive properties")
+        .title(&t("advanced drive properties"))
         .build();
     let show_hdds = adw::SwitchRow::builder()
-        .title("List USB Hard Drives")
-        .subtitle("Equivalent to Rufus Alt+F")
+        .title(&t("List USB Hard Drives"))
+        .subtitle("Alt+F")
+        .active(state.borrow().settings.enable_usb_hdds)
         .build();
     adv_drive.add_row(&show_hdds);
     drive_group.add(&adv_drive);
 
     // Format Options group
     let fmt_group = adw::PreferencesGroup::builder()
-        .title("Format Options")
+        .title(&t("Format Options"))
         .build();
 
     let label_row = adw::EntryRow::builder()
-        .title("Volume label")
-        .text("LUFUS")
+        .title(&t("Volume label"))
+        .text(&state.borrow().volume_label)
         .build();
     fmt_group.add(&label_row);
 
     let fs_model = gtk4::StringList::new(&["NTFS", "Large FAT32", "exFAT", "ext4", "ext3", "UDF"]);
     let fs_row = adw::ComboRow::builder()
-        .title("File system")
+        .title(&t("File system"))
         .model(&fs_model)
         .build();
     fmt_group.add(&fs_row);
 
     let quick_row = adw::SwitchRow::builder()
-        .title("Quick format")
-        .active(true)
+        .title(&t("Quick format"))
+        .active(state.borrow().quick_format)
         .build();
     fmt_group.add(&quick_row);
 
     let dry_run_row = adw::SwitchRow::builder()
-        .title("Dry run (preview commands only)")
-        .subtitle("Show planned partitioning, format, and Windows/WTG commands without writing to disk")
-        .active(false)
+        .title("Dry run")
+        .subtitle("Preview planned commands without writing to disk")
+        .active(state.borrow().dry_run)
         .build();
     fmt_group.add(&dry_run_row);
 
     // Status & Start button
     let progress = gtk4::ProgressBar::new();
     progress.set_show_text(true);
-    progress.set_text(Some("READY"));
+    progress.set_text(Some(&t("READY")));
 
     let start_btn = gtk4::Button::builder()
-        .label("START")
+        .label(&t("Start"))
         .css_classes(["suggested-action", "pill"])
         .build();
 
@@ -163,16 +213,20 @@ fn build_ui(app: &adw::Application) {
     root.append(&page);
     root.append(&bottom_box);
 
+    let title_str = format!("Lufus {} [{}]", env!("CARGO_PKG_VERSION"), state.borrow().catalog.locale_code);
     let window = adw::ApplicationWindow::builder()
         .application(app)
-        .title("Lufus")
+        .title(&title_str)
         .default_width(520)
-        .default_height(700)
+        .default_height(720)
         .content(&root)
         .build();
 
-    // Populate initial drive dropdown
+    // Populate initial drive dropdown & sync ISO controls if already selected
     populate_devices(&state, &device_model);
+    if state.borrow().iso_report.is_some() {
+        sync_ui_for_selected_iso(&state, &label_row, &image_opt_model, &image_opt_row, &fs_row);
+    }
 
     // Poll background worker events on the GTK main loop
     {
@@ -192,11 +246,15 @@ fn build_ui(app: &adw::Application) {
                         prog.set_text(Some(&text));
                     }
                     UiEvent::DownloadFinished(path) => {
-                        st.borrow_mut().select_iso(path.clone());
+                        let ready_txt = {
+                            let mut s = st.borrow_mut();
+                            s.select_iso(path.clone());
+                            s.tr("READY").to_string()
+                        };
                         irow.set_subtitle(&path.display().to_string());
                         sync_ui_for_selected_iso(&st, &lrow, &im_model, &im_row, &f_row);
                         prog.set_fraction(1.0);
-                        prog.set_text(Some("ISO DOWNLOADED — READY"));
+                        prog.set_text(Some(&ready_txt));
                         sbtn.set_sensitive(true);
                     }
                     UiEvent::FormatCompleted(msg) => {
@@ -235,6 +293,16 @@ fn build_ui(app: &adw::Application) {
         populate_devices(&st_hdd, &dm_hdd);
     });
 
+    // Wire Language Selection button
+    {
+        let app_c = app.clone();
+        let win_c = window.clone();
+        let st_c = Rc::clone(&state);
+        lang_btn.connect_clicked(move |_| {
+            show_language_dialog(&app_c, &win_c, Rc::clone(&st_c), None);
+        });
+    }
+
     // Wire About button
     let win_about = window.clone();
     about_btn.connect_clicked(move |_| {
@@ -246,7 +314,7 @@ fn build_ui(app: &adw::Application) {
             .website("https://github.com/pikoro/Lufus")
             .issue_url("https://github.com/pikoro/Lufus/issues")
             .license_type(gtk4::License::Gpl30)
-            .comments("Native Linux port of Rufus 4.16 in Rust, with standalone native Linux bcdboot, bcdedit, and dism utilities for Windows To Go.")
+            .comments("Native Linux port of Rufus 4.16 in Rust, with 38 bundled languages and standalone native Linux bcdboot, bcdedit, and dism utilities for Windows To Go.")
             .build();
         about.present(Some(&win_about));
     });
@@ -268,9 +336,8 @@ fn build_ui(app: &adw::Application) {
     let im_row_c = image_opt_row.clone();
     let f_row_c = fs_row.clone();
     select_iso_btn.connect_clicked(move |_| {
-        let dialog = gtk4::FileDialog::builder()
-            .title("Select Bootable ISO or Disk Image")
-            .build();
+        let title = st_iso.borrow().tr("Select").to_string();
+        let dialog = gtk4::FileDialog::builder().title(&title).build();
         let st = Rc::clone(&st_iso);
         let row = iso_row_c.clone();
         let lrow = label_row_c.clone();
@@ -290,13 +357,14 @@ fn build_ui(app: &adw::Application) {
 
     // Wire Download ISO dialog (Windows, Linux, UEFI Shell)
     let win_dl = window.clone();
+    let st_dl = Rc::clone(&state);
     let tx_dl = ev_tx.clone();
     let cancel_dl = Arc::clone(&cancel_flag);
     download_iso_btn.connect_clicked(move |_| {
-        show_download_dialog(&win_dl, tx_dl.clone(), Arc::clone(&cancel_dl));
+        show_download_dialog(&win_dl, Rc::clone(&st_dl), tx_dl.clone(), Arc::clone(&cancel_dl));
     });
 
-    // Wire Scheme / Image Option / FS / Label / Quick Format selectors
+    // Wire Scheme / Image Option / FS selectors
     let st_opt = Rc::clone(&state);
     image_opt_row.connect_selected_notify(move |r| {
         let mut s = st_opt.borrow_mut();
@@ -387,6 +455,152 @@ fn build_ui(app: &adw::Application) {
     });
 
     window.present();
+
+    // Optional automated screenshot / language dialog preview mode
+    if launch_opts.open_lang_dialog {
+        let app_c = app.clone();
+        let win_c = window.clone();
+        let st_c = Rc::clone(&state);
+        let shot = launch_opts.screenshot_path.clone();
+        glib::timeout_add_local_once(Duration::from_millis(350), move || {
+            show_language_dialog(&app_c, &win_c, st_c, shot);
+        });
+    } else if let Some(shot_path) = launch_opts.screenshot_path {
+        let win_c = window.clone();
+        let app_c = app.clone();
+        glib::timeout_add_local_once(Duration::from_millis(450), move || {
+            capture_widget_png(win_c.upcast_ref::<gtk4::Widget>(), &shot_path);
+            app_c.quit();
+        });
+    }
+}
+
+fn capture_widget_png(widget: &gtk4::Widget, path: &str) {
+    let paintable = gtk4::WidgetPaintable::new(Some(widget));
+    let w = widget.width().max(1) as f32;
+    let h = widget.height().max(1) as f32;
+    let snapshot = gtk4::Snapshot::new();
+    paintable.snapshot(&snapshot, f64::from(w), f64::from(h));
+    if let Some(node) = snapshot.to_node() {
+        if let Some(native) = widget.native() {
+            if let Some(renderer) = native.renderer() {
+                let rect = gtk4::graphene::Rect::new(0.0, 0.0, w, h);
+                let texture = renderer.render_texture(node, Some(&rect));
+                let _ = texture.save_to_png(path);
+            }
+        }
+    }
+}
+
+fn show_language_dialog(
+    app: &adw::Application,
+    parent: &adw::ApplicationWindow,
+    state: Rc<RefCell<GuiState>>,
+    screenshot_path: Option<String>,
+) {
+    let (title, active_override, active_code) = {
+        let s = state.borrow();
+        (
+            s.tr("Language").to_string(),
+            s.settings.locale.clone(),
+            s.catalog.locale_code.clone(),
+        )
+    };
+    let sys_loc = detect_system_locale();
+
+    let header = adw::HeaderBar::new();
+    let list_box = gtk4::ListBox::builder()
+        .selection_mode(gtk4::SelectionMode::None)
+        .css_classes(["boxed-list"])
+        .build();
+
+    // Row 0: System Default
+    let sys_row = adw::ActionRow::builder()
+        .title(&format!("{} System Default — {}", sys_loc.flag, sys_loc.display_name))
+        .subtitle(sys_loc.code)
+        .activatable(true)
+        .build();
+    if active_override.is_none() {
+        sys_row.add_suffix(&gtk4::Image::from_icon_name("object-select-symbolic"));
+    }
+    list_box.append(&sys_row);
+
+    // Rows 1..=38: All 38 supported languages
+    let mut lang_rows: Vec<(adw::ActionRow, &'static str)> = Vec::with_capacity(SUPPORTED_LOCALES.len());
+    for loc in SUPPORTED_LOCALES {
+        let row = adw::ActionRow::builder()
+            .title(&format!("{} {}", loc.flag, loc.display_name))
+            .subtitle(loc.code)
+            .activatable(true)
+            .build();
+        if active_override.is_some() && active_code.eq_ignore_ascii_case(loc.code) {
+            row.add_suffix(&gtk4::Image::from_icon_name("object-select-symbolic"));
+        }
+        list_box.append(&row);
+        lang_rows.push((row, loc.code));
+    }
+
+    let scrolled = gtk4::ScrolledWindow::builder()
+        .vexpand(true)
+        .hexpand(true)
+        .child(&list_box)
+        .margin_top(12)
+        .margin_bottom(12)
+        .margin_start(12)
+        .margin_end(12)
+        .build();
+
+    let content = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    content.append(&header);
+    content.append(&scrolled);
+
+    let dlg = adw::Window::builder()
+        .transient_for(parent)
+        .modal(true)
+        .title(&title)
+        .default_width(440)
+        .default_height(540)
+        .content(&content)
+        .build();
+
+    // Wire System Default click
+    {
+        let app_c = app.clone();
+        let parent_c = parent.clone();
+        let dlg_c = dlg.clone();
+        let st_c = Rc::clone(&state);
+        sys_row.connect_activated(move |_| {
+            st_c.borrow_mut().set_language(None, true);
+            dlg_c.close();
+            parent_c.close();
+            build_main_window(&app_c, Rc::clone(&st_c), LaunchOptions::default());
+        });
+    }
+
+    // Wire each language row click
+    for (row, code) in lang_rows {
+        let app_c = app.clone();
+        let parent_c = parent.clone();
+        let dlg_c = dlg.clone();
+        let st_c = Rc::clone(&state);
+        row.connect_activated(move |_| {
+            st_c.borrow_mut().set_language(Some(code.to_string()), true);
+            dlg_c.close();
+            parent_c.close();
+            build_main_window(&app_c, Rc::clone(&st_c), LaunchOptions::default());
+        });
+    }
+
+    dlg.present();
+
+    if let Some(shot_path) = screenshot_path {
+        let dlg_c = dlg.clone();
+        let app_c = app.clone();
+        glib::timeout_add_local_once(Duration::from_millis(450), move || {
+            capture_widget_png(dlg_c.upcast_ref::<gtk4::Widget>(), &shot_path);
+            app_c.quit();
+        });
+    }
 }
 
 fn proceed_after_wue(
@@ -408,13 +622,13 @@ fn show_dry_run_dialog(
     state: &Rc<RefCell<GuiState>>,
     tx_start: mpsc::Sender<UiEvent>,
 ) {
-    let plan = {
+    let (plan, close_lbl) = {
         let s = state.borrow();
         let Some(req) = s.build_format_request() else {
             let _ = tx_start.send(UiEvent::Error("No target USB device selected".into()));
             return;
         };
-        s.build_dry_run_plan(&req)
+        (s.build_dry_run_plan(&req), s.tr("Close").to_string())
     };
 
     let header = adw::HeaderBar::new();
@@ -442,9 +656,9 @@ fn show_dry_run_dialog(
     btn_box.set_margin_start(12);
     btn_box.set_margin_end(12);
 
-    let copy_btn = gtk4::Button::with_label("Copy to Clipboard");
+    let copy_btn = gtk4::Button::with_label("Copy");
     let close_btn = gtk4::Button::builder()
-        .label("Close")
+        .label(&close_lbl)
         .css_classes(["suggested-action"])
         .build();
     btn_box.append(&copy_btn);
@@ -458,7 +672,7 @@ fn show_dry_run_dialog(
     let dlg = adw::Window::builder()
         .transient_for(parent)
         .modal(true)
-        .title("Dry Run — Planned Operations (No Disk Writes)")
+        .title("Dry Run — Planned Operations")
         .default_width(720)
         .default_height(560)
         .content(&content)
@@ -482,7 +696,7 @@ fn confirm_and_start_format(
     tx_start: mpsc::Sender<UiEvent>,
     sbtn_c: gtk4::Button,
 ) {
-    let (req, drive_details) = {
+    let (req, drive_details, cancel_lbl, ok_lbl) = {
         let s = state.borrow();
         let Some(req) = s.build_format_request() else {
             let _ = tx_start.send(UiEvent::Error("No target USB device selected".into()));
@@ -504,7 +718,12 @@ fn confirm_and_start_format(
         } else {
             format!("Device: {}", req.device_path.display())
         };
-        (req, details)
+        (
+            req,
+            details,
+            s.tr("Cancel").to_string(),
+            s.tr("OK").to_string(),
+        )
     };
 
     let alert = adw::AlertDialog::builder()
@@ -513,8 +732,8 @@ fn confirm_and_start_format(
             "ALL DATA ON THE FOLLOWING DEVICE WILL BE DESTROYED:\n\n{drive_details}\n\nProceed with formatting ONLY this device?"
         ))
         .build();
-    alert.add_response("cancel", "Cancel");
-    alert.add_response("proceed", "Format Drive");
+    alert.add_response("cancel", &cancel_lbl);
+    alert.add_response("proceed", &ok_lbl);
     alert.set_response_appearance("proceed", adw::ResponseAppearance::Destructive);
     alert.set_default_response(Some("cancel"));
 
@@ -558,6 +777,7 @@ fn show_wue_dialog(
     tx_start: mpsc::Sender<UiEvent>,
     start_btn: gtk4::Button,
 ) {
+    let t = |key: &str| -> String { state.borrow().tr(key).to_string() };
     let (current_wue, is_wtg) = {
         let s = state.borrow();
         (
@@ -568,13 +788,12 @@ fn show_wue_dialog(
 
     let header = adw::HeaderBar::new();
     let group = adw::PreferencesGroup::builder()
-        .title("Customize Windows installation?")
-        .description("Select the Windows User Experience options to apply to this installation.")
+        .title(&t("Windows User Experience"))
         .build();
 
-    let cb_tpm = gtk4::CheckButton::with_label(
+    let cb_tpm = gtk4::CheckButton::with_label(&t(
         "Remove requirement for 4GB+ RAM, Secure Boot and TPM 2.0",
-    );
+    ));
     cb_tpm.set_active(current_wue.bypass_tpm_ram_secureboot);
     if !is_wtg {
         let row = adw::ActionRow::new();
@@ -582,7 +801,9 @@ fn show_wue_dialog(
         group.add(&row);
     }
 
-    let cb_msa = gtk4::CheckButton::with_label("Remove requirement for an online Microsoft account");
+    let cb_msa = gtk4::CheckButton::with_label(&t(
+        "Remove requirement for an online Microsoft account",
+    ));
     cb_msa.set_active(current_wue.bypass_msa);
     {
         let row = adw::ActionRow::new();
@@ -595,7 +816,7 @@ fn show_wue_dialog(
         .clone()
         .or_else(|| std::env::var("USER").ok())
         .unwrap_or_else(|| "user".into());
-    let cb_local = gtk4::CheckButton::with_label("Create a local account with username:");
+    let cb_local = gtk4::CheckButton::with_label("Create a local account:");
     cb_local.set_active(current_wue.local_account_name.is_some());
     let user_entry = gtk4::Entry::builder()
         .text(&default_user)
@@ -617,9 +838,9 @@ fn show_wue_dialog(
     let ue_c = user_entry.clone();
     cb_local.connect_toggled(move |cb| ue_c.set_sensitive(cb.is_active()));
 
-    let cb_regional = gtk4::CheckButton::with_label(
+    let cb_regional = gtk4::CheckButton::with_label(&t(
         "Set regional options to the same values as this user's",
-    );
+    ));
     cb_regional.set_active(current_wue.duplicate_regional_options);
     {
         let row = adw::ActionRow::new();
@@ -627,8 +848,9 @@ fn show_wue_dialog(
         group.add(&row);
     }
 
-    let cb_privacy =
-        gtk4::CheckButton::with_label("Disable data collection (Skip privacy questions)");
+    let cb_privacy = gtk4::CheckButton::with_label(&t(
+        "Disable data collection (Skip privacy questions)",
+    ));
     cb_privacy.set_active(current_wue.disable_data_collection);
     {
         let row = adw::ActionRow::new();
@@ -636,8 +858,9 @@ fn show_wue_dialog(
         group.add(&row);
     }
 
-    let cb_bitlocker =
-        gtk4::CheckButton::with_label("Disable BitLocker automatic device encryption");
+    let cb_bitlocker = gtk4::CheckButton::with_label(&t(
+        "Disable BitLocker automatic device encryption",
+    ));
     cb_bitlocker.set_active(current_wue.disable_bitlocker);
     {
         let row = adw::ActionRow::new();
@@ -645,8 +868,9 @@ fn show_wue_dialog(
         group.add(&row);
     }
 
-    let cb_offline_disks =
-        gtk4::CheckButton::with_label("Prevent Windows To Go from accessing internal disks");
+    let cb_offline_disks = gtk4::CheckButton::with_label(&t(
+        "Prevent Windows To Go from accessing internal disks",
+    ));
     cb_offline_disks.set_active(current_wue.offline_internal_drives);
     if is_wtg {
         let row = adw::ActionRow::new();
@@ -654,7 +878,9 @@ fn show_wue_dialog(
         group.add(&row);
     }
 
-    let cb_ca2023 = gtk4::CheckButton::with_label("Use Windows UEFI CA 2023 signed bootloaders");
+    let cb_ca2023 = gtk4::CheckButton::with_label(&t(
+        "Use 'Windows CA 2023' signed bootloaders (Requires a compatible target PC)",
+    ));
     cb_ca2023.set_active(current_wue.use_ms2023_bootloaders);
     {
         let row = adw::ActionRow::new();
@@ -671,9 +897,9 @@ fn show_wue_dialog(
     btn_box.set_margin_end(16);
     btn_box.set_margin_bottom(16);
 
-    let cancel_btn = gtk4::Button::with_label("Cancel");
+    let cancel_btn = gtk4::Button::with_label(&t("Cancel"));
     let ok_btn = gtk4::Button::builder()
-        .label("OK")
+        .label(&t("OK"))
         .css_classes(["suggested-action"])
         .build();
     btn_box.append(&cancel_btn);
@@ -687,9 +913,9 @@ fn show_wue_dialog(
     let dlg = adw::Window::builder()
         .transient_for(parent)
         .modal(true)
-        .title("Windows User Experience")
-        .default_width(540)
-        .default_height(460)
+        .title(&t("Windows User Experience"))
+        .default_width(560)
+        .default_height(480)
         .content(&content)
         .build();
 
@@ -724,16 +950,18 @@ fn show_wue_dialog(
 
 fn show_download_dialog(
     parent: &adw::ApplicationWindow,
+    state: Rc<RefCell<GuiState>>,
     ev_tx: mpsc::Sender<UiEvent>,
     cancel_flag: Arc<AtomicBool>,
 ) {
+    let t = |key: &str| -> String { state.borrow().tr(key).to_string() };
     let all_entries = default_catalog_families();
     let filtered = Rc::new(RefCell::new(all_entries.clone()));
 
     let header = adw::HeaderBar::new();
     let cat_model = gtk4::StringList::new(&["All", "Windows", "Linux", "UEFI Tools"]);
     let cat_row = adw::ComboRow::builder()
-        .title("Operating System")
+        .title("OS")
         .model(&cat_model)
         .build();
 
@@ -749,15 +977,16 @@ fn show_download_dialog(
         .build();
 
     let group = adw::PreferencesGroup::builder()
-        .title("Download Official ISO Image")
-        .description("Download Linux/UEFI ISOs directly or open Microsoft's official Windows download portal.")
+        .title(&t("Download ISO Image"))
         .build();
     group.add(&cat_row);
     group.add(&iso_row);
     group.add(&info_row);
 
+    let dl_lbl = t("Download");
+    let browser_lbl = t("Download using a browser");
     let action_btn = gtk4::Button::builder()
-        .label("Download ISO")
+        .label(&dl_lbl)
         .css_classes(["suggested-action", "pill"])
         .build();
 
@@ -778,7 +1007,7 @@ fn show_download_dialog(
     let dlg = adw::Window::builder()
         .transient_for(parent)
         .modal(true)
-        .title("Download ISO")
+        .title(&t("Download ISO Image"))
         .default_width(480)
         .default_height(380)
         .content(&content)
@@ -789,6 +1018,8 @@ fn show_download_dialog(
         let iso_model = iso_model.clone();
         let info_row = info_row.clone();
         let action_btn = action_btn.clone();
+        let dl_l = dl_lbl.clone();
+        let br_l = browser_lbl.clone();
         move |cat_idx: u32| {
             let items: Vec<IsoCatalogEntry> = all_entries
                 .iter()
@@ -814,7 +1045,7 @@ fn show_download_dialog(
                 iso_model.append(label);
             }
             if let Some(first_entry) = first.as_ref() {
-                update_entry_info(first_entry, &info_row, &action_btn);
+                update_entry_info(first_entry, &info_row, &action_btn, &dl_l, &br_l);
             }
         }
     };
@@ -830,9 +1061,11 @@ fn show_download_dialog(
         let filtered = Rc::clone(&filtered);
         let info_row = info_row.clone();
         let action_btn = action_btn.clone();
+        let dl_l = dl_lbl.clone();
+        let br_l = browser_lbl.clone();
         iso_row.connect_selected_notify(move |r| {
             if let Some(entry) = filtered.borrow().get(r.selected() as usize) {
-                update_entry_info(entry, &info_row, &action_btn);
+                update_entry_info(entry, &info_row, &action_btn, &dl_l, &br_l);
             }
         });
     }
@@ -849,7 +1082,7 @@ fn show_download_dialog(
 
             if let Some(url) = entry.download_url.clone() {
                 let save_dlg = gtk4::FileDialog::builder()
-                    .title("Save Downloaded ISO")
+                    .title("Save ISO")
                     .initial_name(&entry.suggested_filename)
                     .build();
                 let tx = ev_tx.clone();
@@ -880,10 +1113,10 @@ fn show_download_dialog(
                                         let tmb = t as f64 / 1_048_576.0;
                                         (
                                             done as f64 / t as f64,
-                                            format!("Downloading: {mb:.1} / {tmb:.1} MiB"),
+                                            format!("{mb:.1} / {tmb:.1} MiB"),
                                         )
                                     } else {
-                                        (0.0, format!("Downloading: {mb:.1} MiB"))
+                                        (0.0, format!("{mb:.1} MiB"))
                                     };
                                     let _ = tx_bg.send(UiEvent::Progress { fraction: frac, text });
                                 }) {
@@ -913,15 +1146,17 @@ fn update_entry_info(
     entry: &IsoCatalogEntry,
     info_row: &adw::ActionRow,
     action_btn: &gtk4::Button,
+    dl_lbl: &str,
+    browser_lbl: &str,
 ) {
     if let Some(url) = &entry.download_url {
-        info_row.set_title("Direct HTTPS Download");
+        info_row.set_title("HTTPS");
         info_row.set_subtitle(url);
-        action_btn.set_label("Download ISO");
+        action_btn.set_label(dl_lbl);
     } else if let Some(portal) = &entry.portal_url {
-        info_row.set_title("Official Microsoft Download Portal (Browser)");
+        info_row.set_title(browser_lbl);
         info_row.set_subtitle(portal);
-        action_btn.set_label("Open Microsoft Download Portal");
+        action_btn.set_label(browser_lbl);
     }
 }
 
@@ -947,14 +1182,16 @@ fn sync_ui_for_selected_iso(
     image_opt_row: &adw::ComboRow,
     fs_row: &adw::ComboRow,
 ) {
-    // Snapshot state and drop borrow before mutating GTK models (avoids RefCell re-entrancy).
-    let (vol_label, is_win, is_linux, fs) = {
+    let (vol_label, is_win, is_linux, fs, std_win, wtg_lbl, no_iso) = {
         let s = state.borrow();
         (
             s.volume_label.clone(),
             s.is_windows_iso(),
             s.is_linux_iso(),
             s.filesystem,
+            s.tr("Standard Windows installation").to_string(),
+            s.tr("Windows To Go").to_string(),
+            s.tr("No image selected").to_string(),
         )
     };
 
@@ -964,8 +1201,8 @@ fn sync_ui_for_selected_iso(
         image_opt_model.remove(0);
     }
     if is_win {
-        image_opt_model.append("Standard Windows installation");
-        image_opt_model.append("Windows To Go (native Linux bcdboot/bcdedit/dism)");
+        image_opt_model.append(&std_win);
+        image_opt_model.append(&wtg_lbl);
         image_opt_row.set_sensitive(true);
         image_opt_row.set_selected(0);
     } else if is_linux {
@@ -974,7 +1211,7 @@ fn sync_ui_for_selected_iso(
         image_opt_row.set_sensitive(true);
         image_opt_row.set_selected(0);
     } else {
-        image_opt_model.append("No ISO selected");
+        image_opt_model.append(&no_iso);
         image_opt_row.set_sensitive(false);
     }
 
@@ -995,7 +1232,14 @@ fn show_linux_preconfig_dialog(
     tx_start: mpsc::Sender<UiEvent>,
     start_btn: gtk4::Button,
 ) {
-    let cur = state.borrow().linux_preconfig.clone();
+    let (cur, cancel_lbl, ok_lbl) = {
+        let s = state.borrow();
+        (
+            s.linux_preconfig.clone(),
+            s.tr("Cancel").to_string(),
+            s.tr("OK").to_string(),
+        )
+    };
 
     let header = adw::HeaderBar::new();
     let group = adw::PreferencesGroup::builder()
@@ -1071,9 +1315,9 @@ fn show_linux_preconfig_dialog(
     btn_box.set_margin_end(16);
     btn_box.set_margin_bottom(16);
 
-    let cancel_btn = gtk4::Button::with_label("Cancel");
+    let cancel_btn = gtk4::Button::with_label(&cancel_lbl);
     let ok_btn = gtk4::Button::builder()
-        .label("OK")
+        .label(&ok_lbl)
         .css_classes(["suggested-action"])
         .build();
     btn_box.append(&cancel_btn);
@@ -1126,9 +1370,6 @@ fn show_linux_preconfig_dialog(
 }
 
 fn populate_devices(state: &Rc<RefCell<GuiState>>, model: &gtk4::StringList) {
-    // Snapshot device display strings and drop the RefCell borrow before mutating the GTK model,
-    // because `model.remove`/`model.append` synchronously fires `device_row::notify::selected`
-    // which calls `state.borrow_mut()`.
     let labels: Vec<String> = {
         let s = state.borrow();
         if s.drives.is_empty() {

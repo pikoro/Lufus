@@ -8,7 +8,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="0.1.0"
+VERSION="0.2.0"
 ARCH="$(dpkg --print-architecture)"
 PKG_NAME="lufus"
 OUT_DEB="${ROOT}/packaging/${PKG_NAME}_${VERSION}_${ARCH}.deb"

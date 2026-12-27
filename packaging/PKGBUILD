@@ -1,6 +1,6 @@
 # Maintainer: Lufus Contributors
 pkgname=lufus
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc="Native Linux port of Rufus 4.16 in Rust (with native bcdboot, bcdedit, dism & Windows To Go)"
 arch=('x86_64' 'aarch64')

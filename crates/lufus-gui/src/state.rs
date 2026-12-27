@@ -1,6 +1,8 @@
 //! Shared GUI view-model & state controller connecting `lufus-core`, `lufus-disk`,
 //! `lufus-iso`, `lufus-security`, and `lufus-ipc`.
 
+use crate::i18n::{detect_system_locale, Catalog};
+use lufus_core::assets::find_resources_dir;
 use lufus_core::{
     BootSelection, DriveInfo, ExtraPartitions, FileSystem, FormatRequest, LinuxDistroPreset,
     LinuxImageOption, LinuxPreconfigOptions, PartitionScheme, Settings, TargetSystem,
@@ -18,6 +20,7 @@ use std::sync::atomic::AtomicBool;
 #[derive(Debug, Clone)]
 pub struct GuiState {
     pub settings: Settings,
+    pub catalog: Catalog,
     pub drives: Vec<DriveInfo>,
     pub selected_drive_idx: Option<usize>,
     pub selected_iso: Option<PathBuf>,
@@ -42,8 +45,16 @@ impl Default for GuiState {
             .and_then(|p| Settings::load_from(&p).ok())
             .unwrap_or_default();
 
+        let active_locale = settings
+            .locale
+            .as_deref()
+            .unwrap_or_else(|| detect_system_locale().code);
+        let res_dir = find_resources_dir();
+        let catalog = Catalog::load_for_locale(active_locale, res_dir.as_deref());
+
         Self {
             settings,
+            catalog,
             drives: Vec::new(),
             selected_drive_idx: None,
             selected_iso: None,
@@ -74,6 +85,25 @@ impl Default for GuiState {
 }
 
 impl GuiState {
+    pub fn tr<'a>(&'a self, key: &'a str) -> &'a str {
+        self.catalog.tr(key)
+    }
+
+    /// Switch active language (`None` = system default) and persist to `config.toml`.
+    pub fn set_language(&mut self, locale_override: Option<String>, persist: bool) {
+        self.settings.locale = locale_override.clone();
+        let effective = locale_override
+            .as_deref()
+            .unwrap_or_else(|| detect_system_locale().code);
+        let res_dir = find_resources_dir();
+        self.catalog = Catalog::load_for_locale(effective, res_dir.as_deref());
+        if persist {
+            if let Ok(path) = Settings::resolve_path() {
+                let _ = self.settings.save_to(&path);
+            }
+        }
+    }
+
     pub fn log(&mut self, msg: impl Into<String>) {
         self.log_lines.push(msg.into());
     }

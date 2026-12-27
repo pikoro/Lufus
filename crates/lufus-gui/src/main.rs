@@ -7,14 +7,42 @@ mod gtk_ui;
 fn main() {
     #[cfg(feature = "gtk4")]
     {
-        gtk_ui::run();
+        let mut lang_override: Option<String> = None;
+        let mut open_lang_dialog = false;
+        let mut screenshot_path: Option<String> = None;
+
+        let mut args = std::env::args().skip(1);
+        while let Some(arg) = args.next() {
+            match arg.as_str() {
+                "--lang" | "-l" => {
+                    lang_override = args.next();
+                }
+                "--open-lang-dialog" => {
+                    open_lang_dialog = true;
+                }
+                "--screenshot" => {
+                    screenshot_path = args.next();
+                }
+                _ => {}
+            }
+        }
+
+        gtk_ui::run(gtk_ui::LaunchOptions {
+            lang_override,
+            open_lang_dialog,
+            screenshot_path,
+        });
     }
 
     #[cfg(not(feature = "gtk4"))]
     {
         let mut st = state::GuiState::default();
         st.refresh_drives();
-        println!("Lufus GUI {} (built without `gtk4` feature)", env!("CARGO_PKG_VERSION"));
+        println!(
+            "Lufus GUI {} (built without `gtk4` feature, locale={})",
+            env!("CARGO_PKG_VERSION"),
+            st.catalog.locale_code
+        );
         println!("Detected {} eligible USB flash drive(s).", st.drives.len());
         println!();
         println!("To build and launch the native GTK4 + libadwaita UI:");

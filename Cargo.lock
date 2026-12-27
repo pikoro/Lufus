@@ -108,7 +108,7 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
 name = "bcdboot-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "uuid",
@@ -117,7 +117,7 @@ dependencies = [
 
 [[package]]
 name = "bcdedit-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "serde_json",
@@ -399,7 +399,7 @@ dependencies = [
 
 [[package]]
 name = "dism-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "serde_json",
@@ -1151,7 +1151,7 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
 name = "lufus-boot"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libc",
  "lufus-core",
@@ -1160,7 +1160,7 @@ dependencies = [
 
 [[package]]
 name = "lufus-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "lufus-core",
@@ -1174,7 +1174,7 @@ dependencies = [
 
 [[package]]
 name = "lufus-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "directories",
  "serde",
@@ -1184,7 +1184,7 @@ dependencies = [
 
 [[package]]
 name = "lufus-disk"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bzip2-rs",
  "crc32fast",
@@ -1200,7 +1200,7 @@ dependencies = [
 
 [[package]]
 name = "lufus-gui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "gtk4",
  "libadwaita",
@@ -1215,7 +1215,7 @@ dependencies = [
 
 [[package]]
 name = "lufus-helper"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "lufus-boot",
  "lufus-core",
@@ -1230,7 +1230,7 @@ dependencies = [
 
 [[package]]
 name = "lufus-ipc"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "lufus-core",
  "serde",
@@ -1240,7 +1240,7 @@ dependencies = [
 
 [[package]]
 name = "lufus-iso"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "lufus-core",
  "md-5",
@@ -1250,7 +1250,7 @@ dependencies = [
 
 [[package]]
 name = "lufus-net"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "lufus-core",
  "lufus-security",
@@ -1260,7 +1260,7 @@ dependencies = [
 
 [[package]]
 name = "lufus-security"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "lufus-core",
  "md-5",
@@ -1272,7 +1272,7 @@ dependencies = [
 
 [[package]]
 name = "lufus-wue"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "lufus-core",
  "win-bcd",
@@ -2547,7 +2547,7 @@ dependencies = [
 
 [[package]]
 name = "win-bcd"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "lufus-core",
  "serde",
@@ -2556,7 +2556,7 @@ dependencies = [
 
 [[package]]
 name = "win-dism"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "lufus-core",
  "regex",
