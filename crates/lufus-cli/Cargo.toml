@@ -1,0 +1,19 @@
+[package]
+name = "lufus-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "lufus"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+lufus-core.workspace = true
+lufus-disk.workspace = true
+lufus-ipc.workspace = true
+lufus-iso.workspace = true
+lufus-net.workspace = true
+lufus-security.workspace = true
+serde_json.workspace = true

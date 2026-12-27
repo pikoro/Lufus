@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Lufus
+GenericName=Bootable USB Creator
+Comment=Create bootable Linux, FreeDOS, Windows, and Windows To Go USB drives
+Exec=lufus-gui
+Icon=org.lufus.Lufus
+Terminal=false
+Categories=System;Utility;
+Keywords=usb;iso;bootable;rufus;windows;wtg;
+StartupNotify=true

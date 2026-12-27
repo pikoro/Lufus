@@ -1,0 +1,36 @@
+# Maintainer: Lufus Contributors
+pkgname=lufus
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Native Linux port of Rufus 4.16 in Rust (with native bcdboot, bcdedit, dism & Windows To Go)"
+arch=('x86_64' 'aarch64')
+url="https://github.com/pikoro/Lufus"
+license=('GPL-3.0-or-later')
+depends=('gtk4' 'libadwaita' 'polkit' 'dosfstools' 'ntfs-3g' 'exfatprogs' 'e2fsprogs' 'xorriso')
+optdepends=(
+  'wimlib: WIM image inspection, splitting, and Windows To Go deployment'
+  'udftools: UDF filesystem formatting'
+  'syslinux: Syslinux BIOS bootloader installation'
+  'qemu-img: Dynamic VHD/VHDX image conversion'
+)
+makedepends=('cargo' 'rust')
+
+build() {
+  cd "$startdir/.."
+  cargo build --release --workspace
+  cargo build --release -p lufus-gui --features gtk4
+}
+
+package() {
+  cd "$startdir/.."
+  install -Dm755 target/release/lufus "$pkgdir/usr/bin/lufus"
+  install -Dm755 target/release/lufus-gui "$pkgdir/usr/bin/lufus-gui"
+  install -Dm755 target/release/bcdboot "$pkgdir/usr/bin/bcdboot"
+  install -Dm755 target/release/bcdedit "$pkgdir/usr/bin/bcdedit"
+  install -Dm755 target/release/dism "$pkgdir/usr/bin/dism"
+  install -Dm755 target/release/lufus-helper "$pkgdir/usr/libexec/lufus-helper"
+  install -Dm644 polkit/org.lufus.helper.policy "$pkgdir/usr/share/polkit-1/actions/org.lufus.helper.policy"
+  install -Dm644 packaging/org.lufus.Lufus.desktop "$pkgdir/usr/share/applications/org.lufus.Lufus.desktop"
+  install -dm755 "$pkgdir/usr/share/lufus"
+  cp -r resources "$pkgdir/usr/share/lufus/resources"
+}

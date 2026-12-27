@@ -1,0 +1,13 @@
+/target
+/sandbox
+/dist
+/rufus-4.16
+**/*.rs.bk
+*.img
+!resources/**/*.img
+*.vhd
+*.vhdx
+*.iso
+*.deb
+*.rpm
+rufus-4.16.tar.gz

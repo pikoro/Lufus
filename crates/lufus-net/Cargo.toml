@@ -1,0 +1,11 @@
+[package]
+name = "lufus-net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lufus-core.workspace = true
+lufus-security.workspace = true
+reqwest.workspace = true
+serde.workspace = true

@@ -1,0 +1,20 @@
+[package]
+name = "lufus-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+gtk4 = ["dep:gtk4", "dep:libadwaita"]
+
+[dependencies]
+gtk4 = { version = "0.9", optional = true, features = ["v4_10"] }
+libadwaita = { version = "0.7", optional = true, features = ["v1_5"] }
+lufus-core.workspace = true
+lufus-disk.workspace = true
+lufus-ipc.workspace = true
+lufus-iso.workspace = true
+lufus-net.workspace = true
+lufus-security.workspace = true
+lufus-wue.workspace = true

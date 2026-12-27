@@ -1,0 +1,10 @@
+[package]
+name = "lufus-boot"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+libc.workspace = true
+lufus-core.workspace = true
+lufus-disk.workspace = true

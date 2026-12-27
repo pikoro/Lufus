@@ -1,0 +1,59 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/lufus-core",
+    "crates/lufus-ipc",
+    "crates/lufus-disk",
+    "crates/lufus-boot",
+    "crates/lufus-iso",
+    "crates/lufus-security",
+    "crates/win-bcd",
+    "crates/win-dism",
+    "crates/lufus-wue",
+    "crates/lufus-net",
+    "crates/lufus-helper",
+    "crates/lufus-cli",
+    "crates/lufus-gui",
+    "crates/bcdboot-cli",
+    "crates/bcdedit-cli",
+    "crates/dism-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[workspace.dependencies]
+bzip2-rs = "0.1"
+clap = { version = "4", features = ["derive"] }
+crc32fast = "1"
+directories = "5"
+flate2 = "1"
+libc = "0.2"
+lzma-rs = "0.3"
+md-5 = "0.10"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+rsa = { version = "0.9", features = ["sha2"] }
+ruzstd = "0.7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha1 = "0.10"
+sha2 = "0.10"
+thiserror = "2"
+toml = "0.8"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+lufus-boot = { path = "crates/lufus-boot" }
+lufus-core = { path = "crates/lufus-core" }
+lufus-disk = { path = "crates/lufus-disk" }
+lufus-ipc = { path = "crates/lufus-ipc" }
+lufus-iso = { path = "crates/lufus-iso" }
+lufus-net = { path = "crates/lufus-net" }
+lufus-security = { path = "crates/lufus-security" }
+lufus-wue = { path = "crates/lufus-wue" }
+win-bcd = { path = "crates/win-bcd" }
+win-dism = { path = "crates/win-dism" }

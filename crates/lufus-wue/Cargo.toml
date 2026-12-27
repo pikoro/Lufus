@@ -1,0 +1,10 @@
+[package]
+name = "lufus-wue"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lufus-core.workspace = true
+win-bcd.workspace = true
+win-dism.workspace = true

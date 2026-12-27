@@ -1,0 +1,17 @@
+[package]
+name = "lufus-disk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bzip2-rs.workspace = true
+crc32fast.workspace = true
+flate2.workspace = true
+libc.workspace = true
+lufus-core.workspace = true
+lzma-rs.workspace = true
+ruzstd.workspace = true
+serde.workspace = true
+uuid.workspace = true
+zip.workspace = true
