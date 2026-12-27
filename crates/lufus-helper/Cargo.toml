@@ -12,7 +12,5 @@ lufus-ipc.workspace = true
 lufus-iso.workspace = true
 lufus-wue.workspace = true
 tracing-subscriber.workspace = true
-
-[dev-dependencies]
 win-bcd.workspace = true
 win-dism.workspace = true

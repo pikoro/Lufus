@@ -1,17 +1,26 @@
+mod deploy;
+
+use deploy::{apply_linux_preconfig, copy_tree_with_progress, MountGuard};
 use lufus_boot::{format_partition_device, FormatPartitionOptions};
 use lufus_core::assets::find_resources_dir;
-use lufus_core::{BootSelection, FormatRequest, ProgressEvent};
+use lufus_core::{BootSelection, FileSystem, FormatRequest, ProgressEvent, WindowsImageOption};
 use lufus_disk::{
     apply_layout, plan_layout, run_badblocks, unmount_disk_partitions, write_image_dd, BlockDevice,
-    DiskEnumerator, ProtectedDisks, SysfsEnumerator, DEFAULT_BLOCK_SIZE,
+    DiskEnumerator, PartitionRole, ProtectedDisks, SysfsEnumerator, DEFAULT_BLOCK_SIZE,
 };
 use lufus_ipc::{
     read_message, write_message, HelperCapabilities, HelperMessage, HelperRequest, IpcError,
     PROTOCOL_VERSION,
 };
+use lufus_iso::{fix_configs_in_tree, update_md5sum_and_install_validator, FixConfigOptions};
+use lufus_wue::{
+    apply_standard_install_customizations, generate_unattend_xml, setup_windows_to_go,
+    WindowsToGoOptions,
+};
 use std::io::{self, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
+use win_bcd::{BcdPartitionLocator, FirmwareTarget};
 
 const PROBED_TOOLS: &[&str] = &[
     "mkfs.fat",
@@ -248,59 +257,338 @@ fn execute_format<W: Write>(req: &FormatRequest, writer: &mut W) -> HelperMessag
             .status();
     }
 
-    // 5. Format main partition (on real block devices where partition nodes exist)
-    if let Some(main_part) = layout
-        .partitions
-        .iter()
-        .find(|p| p.role == lufus_disk::PartitionRole::MainData)
-    {
-        let part_dev = partition_dev_path(&req.device_path, main_part.index);
-        if part_dev.exists() {
-            emit_progress(writer, "format", 50.0, "Formatting main partition...");
-            let fopts = FormatPartitionOptions {
-                filesystem: req.filesystem,
-                label: req.volume_label.clone(),
-                cluster_size: req.cluster_size,
-                quick: req.quick_format,
-                create_persistence_conf: false,
-            };
-            if let Err(e) = format_partition_device(&part_dev, &fopts) {
-                return HelperMessage::Error {
-                    code: "format_failed".into(),
-                    message: e.to_string(),
+    // 5. Format partitions (on real block devices where partition nodes exist)
+    let mut main_part_dev: Option<PathBuf> = None;
+    let mut esp_part_dev: Option<PathBuf> = None;
+
+    for part in &layout.partitions {
+        let part_dev = partition_dev_path(&req.device_path, part.index);
+        if !part_dev.exists() {
+            continue;
+        }
+        match part.role {
+            PartitionRole::Esp => {
+                emit_progress(writer, "format_esp", 42.0, "Formatting EFI System Partition...");
+                let fopts = FormatPartitionOptions {
+                    filesystem: FileSystem::Fat32,
+                    label: "ESP".into(),
+                    cluster_size: None,
+                    quick: true,
+                    create_persistence_conf: false,
                 };
+                if let Err(e) = format_partition_device(&part_dev, &fopts) {
+                    return HelperMessage::Error {
+                        code: "format_esp_failed".into(),
+                        message: e.to_string(),
+                    };
+                }
+                esp_part_dev = Some(part_dev);
             }
+            PartitionRole::MainData => {
+                emit_progress(writer, "format", 48.0, "Formatting main partition...");
+                let fopts = FormatPartitionOptions {
+                    filesystem: req.filesystem,
+                    label: req.volume_label.clone(),
+                    cluster_size: req.cluster_size,
+                    quick: req.quick_format,
+                    create_persistence_conf: false,
+                };
+                if let Err(e) = format_partition_device(&part_dev, &fopts) {
+                    return HelperMessage::Error {
+                        code: "format_failed".into(),
+                        message: e.to_string(),
+                    };
+                }
+                main_part_dev = Some(part_dev);
+            }
+            PartitionRole::Persistence => {
+                emit_progress(writer, "format_persist", 52.0, "Formatting persistence partition...");
+                let fopts = FormatPartitionOptions {
+                    filesystem: FileSystem::Ext4,
+                    label: "persistence".into(),
+                    cluster_size: None,
+                    quick: true,
+                    create_persistence_conf: true,
+                };
+                if let Err(e) = format_partition_device(&part_dev, &fopts) {
+                    return HelperMessage::Error {
+                        code: "format_persistence_failed".into(),
+                        message: e.to_string(),
+                    };
+                }
+            }
+            PartitionRole::UefiNtfs | PartitionRole::Msr | PartitionRole::BiosCompat => {}
         }
     }
 
-    // Ensure references to lufus_iso and lufus_wue are wired for ISO/WTG workflows
+    // 6. Deploy ISO contents, bootloader patches, Linux pre-config, or Windows WUE/WTG
+    let mut deploy_summary = String::new();
     if let BootSelection::DiskOrIsoImage { path } = &req.boot_selection {
-        if let Ok(iso_report) = lufus_iso::scan_iso(path) {
+        let iso_report = lufus_iso::scan_iso(path).ok();
+        if let Some(ref rep) = iso_report {
             emit_progress(
                 writer,
                 "iso_scan",
-                75.0,
-                &format!(
-                    "Scanned ISO '{}' ({} files)",
-                    iso_report.label, iso_report.file_count
-                ),
+                54.0,
+                &format!("Scanned ISO '{}' ({} files)", rep.label, rep.file_count),
             );
         }
-        if let Some(wue) = &req.wue {
-            let _xml_preview = lufus_wue::generate_unattend_xml(
-                wue,
-                "amd64",
-                req.windows_option == Some(lufus_core::WindowsImageOption::WindowsToGo),
-            );
+
+        if let Some(ref part_dev) = main_part_dev {
+            emit_progress(writer, "mount", 55.0, "Mounting target partition...");
+            let usb_mnt = match MountGuard::mount(part_dev, &[], "usb") {
+                Ok(m) => m,
+                Err(e) => {
+                    return HelperMessage::Error {
+                        code: "mount_usb_failed".into(),
+                        message: format!("failed to mount {}: {e}", part_dev.display()),
+                    };
+                }
+            };
+
+            let resources_dir = find_resources_dir();
+
+            if req.windows_option == Some(WindowsImageOption::WindowsToGo) {
+                emit_progress(writer, "wtg_mount", 58.0, "Mounting Windows ISO for Windows To Go...");
+                let iso_mnt = match MountGuard::mount(path, &["loop", "ro"], "iso") {
+                    Ok(m) => m,
+                    Err(e) => {
+                        return HelperMessage::Error {
+                            code: "mount_iso_failed".into(),
+                            message: format!("failed to loop-mount ISO {}: {e}", path.display()),
+                        };
+                    }
+                };
+                let wim_path = {
+                    let wim = iso_mnt.path().join("sources/install.wim");
+                    let esd = iso_mnt.path().join("sources/install.esd");
+                    if wim.is_file() {
+                        wim
+                    } else if esd.is_file() {
+                        esd
+                    } else {
+                        return HelperMessage::Error {
+                            code: "wtg_no_wim".into(),
+                            message: "ISO does not contain sources/install.wim or sources/install.esd".into(),
+                        };
+                    }
+                };
+
+                let esp_guard = if let Some(ref esp_dev) = esp_part_dev {
+                    match MountGuard::mount(esp_dev, &[], "esp") {
+                        Ok(g) => Some(g),
+                        Err(e) => {
+                            return HelperMessage::Error {
+                                code: "mount_esp_failed".into(),
+                                message: format!("failed to mount ESP {}: {e}", esp_dev.display()),
+                            };
+                        }
+                    }
+                } else {
+                    None
+                };
+
+                let esp_mount_path = esp_guard
+                    .as_ref()
+                    .map(|g| g.path().to_path_buf())
+                    .unwrap_or_else(|| usb_mnt.path().to_path_buf());
+
+                let wue = req.wue.clone().unwrap_or_default();
+                let wim_index = wue.wim_edition_index.unwrap_or(1);
+                let main_part_meta = layout
+                    .partitions
+                    .iter()
+                    .find(|p| p.role == PartitionRole::MainData);
+                let os_locator = match (req.partition_scheme, main_part_meta) {
+                    (lufus_core::PartitionScheme::Gpt, Some(p)) => BcdPartitionLocator::Gpt {
+                        disk_guid: layout.disk_guid,
+                        partition_guid: p.gpt_part_guid,
+                    },
+                    (_, Some(p)) => BcdPartitionLocator::Mbr {
+                        disk_signature: layout.mbr_signature,
+                        partition_offset_bytes: p.start_lba * u64::from(layout.sector_size),
+                    },
+                    _ => BcdPartitionLocator::BootDevice,
+                };
+
+                emit_progress(writer, "wtg_apply", 65.0, "Applying Windows To Go image (wimlib + bcdboot + dism)...");
+                if let Err(e) = setup_windows_to_go(&WindowsToGoOptions {
+                    wim_path,
+                    wim_index,
+                    os_mount: usb_mnt.path().to_path_buf(),
+                    esp_mount: esp_mount_path,
+                    firmware: if esp_guard.is_some() {
+                        FirmwareTarget::Uefi
+                    } else {
+                        FirmwareTarget::All
+                    },
+                    os_locator,
+                    arch: "amd64".into(),
+                    description: "Windows To Go".into(),
+                    wue,
+                }) {
+                    return HelperMessage::Error {
+                        code: "wtg_failed".into(),
+                        message: e.to_string(),
+                    };
+                }
+
+                if let Some(g) = esp_guard {
+                    let _ = g.unmount();
+                }
+                let _ = iso_mnt.unmount();
+                deploy_summary = " and deployed Windows To Go".into();
+            } else {
+                // Standard ISO deployment (Linux or Standard Windows)
+                emit_progress(writer, "iso_copy", 56.0, "Copying ISO files to USB drive...");
+                let copy_result = match MountGuard::mount(path, &["loop", "ro"], "iso") {
+                    Ok(iso_mnt) => {
+                        let res = copy_tree_with_progress(
+                            iso_mnt.path(),
+                            usb_mnt.path(),
+                            |done, total, rel| {
+                                let frac = (done as f32 / total as f32).clamp(0.0, 1.0);
+                                let pct = 56.0 + frac * 32.0; // 56% .. 88%
+                                let done_mb = done as f64 / 1_048_576.0;
+                                let total_mb = total as f64 / 1_048_576.0;
+                                let _ = write_message(
+                                    writer,
+                                    &HelperMessage::Progress(ProgressEvent {
+                                        stage: "iso_copy".into(),
+                                        percent: pct,
+                                        bytes_done: done,
+                                        bytes_total: Some(total),
+                                        message: format!(
+                                            "Copying ISO ({done_mb:.1} / {total_mb:.1} MiB): {rel}"
+                                        ),
+                                    }),
+                                );
+                            },
+                        );
+                        let _ = iso_mnt.unmount();
+                        res
+                    }
+                    Err(_) => {
+                        // Fallback if loop mounting is unavailable
+                        lufus_iso::extract_iso_to_dir(path, usb_mnt.path()).map(|()| (0, 0))
+                    }
+                };
+
+                let (files_copied, bytes_copied) = match copy_result {
+                    Ok(stats) => stats,
+                    Err(e) => {
+                        return HelperMessage::Error {
+                            code: "iso_copy_failed".into(),
+                            message: format!("failed to copy ISO contents: {e}"),
+                        };
+                    }
+                };
+
+                // Patch bootloader configs (volume label, RHEL inst.stage2=, persistence)
+                emit_progress(writer, "fix_config", 89.0, "Patching bootloader configurations...");
+                let mut modified_files = Vec::new();
+                let fix_opts = FixConfigOptions {
+                    iso_label: iso_report
+                        .as_ref()
+                        .map(|r| r.label.clone())
+                        .unwrap_or_default(),
+                    usb_label: req.volume_label.clone(),
+                    persistence_style: if req.extra_partitions.persistence_size_bytes > 0 {
+                        iso_report
+                            .as_ref()
+                            .and_then(|r| r.persistence_style.clone())
+                    } else {
+                        None
+                    },
+                    is_rhel_netinst: false,
+                };
+                if let Ok(mut patched) = fix_configs_in_tree(usb_mnt.path(), &fix_opts) {
+                    modified_files.append(&mut patched);
+                }
+
+                // Apply Linux pre-configuration (autoinstall / Kickstart / Preseed)
+                if let Some(ref linux_cfg) = req.linux_preconfig {
+                    emit_progress(
+                        writer,
+                        "linux_preconfig",
+                        91.0,
+                        "Writing Linux pre-configuration (user/root/Wi-Fi)...",
+                    );
+                    match apply_linux_preconfig(usb_mnt.path(), linux_cfg, &req.volume_label) {
+                        Ok(mut pre_mod) => modified_files.append(&mut pre_mod),
+                        Err(e) => {
+                            return HelperMessage::Error {
+                                code: "linux_preconfig_failed".into(),
+                                message: format!("failed to apply Linux pre-configuration: {e}"),
+                            };
+                        }
+                    }
+                }
+
+                // Apply Standard Windows User Experience (WUE) customizations
+                if let Some(ref wue) = req.wue {
+                    emit_progress(
+                        writer,
+                        "wue",
+                        92.0,
+                        "Applying Windows User Experience customizations...",
+                    );
+                    if let Err(e) = apply_standard_install_customizations(
+                        usb_mnt.path(),
+                        wue,
+                        "amd64",
+                        resources_dir.as_deref(),
+                        wue.bypass_tpm_ram_secureboot,
+                    ) {
+                        return HelperMessage::Error {
+                            code: "wue_failed".into(),
+                            message: format!("failed to apply Windows customizations: {e}"),
+                        };
+                    }
+                    // Also place Autounattend.xml at the USB root for Windows Setup discovery
+                    let xml = generate_unattend_xml(wue, "amd64", false);
+                    let _ = std::fs::write(usb_mnt.path().join("Autounattend.xml"), xml);
+                }
+
+                // Update md5sum.txt if present and any files were patched
+                if iso_report.as_ref().is_some_and(|r| r.has_md5sum) && !modified_files.is_empty() {
+                    emit_progress(writer, "md5sum", 95.0, "Updating ISO md5sum.txt...");
+                    let _ = update_md5sum_and_install_validator(
+                        usb_mnt.path(),
+                        &modified_files,
+                        false,
+                        resources_dir.as_deref(),
+                    );
+                }
+
+                deploy_summary = if bytes_copied > 0 {
+                    format!(
+                        " and copied {} files ({:.1} MiB) from ISO",
+                        files_copied,
+                        bytes_copied as f64 / 1_048_576.0
+                    )
+                } else {
+                    " and extracted ISO".into()
+                };
+            }
+
+            emit_progress(writer, "sync", 97.0, "Flushing buffers and unmounting USB drive...");
+            if let Err(e) = usb_mnt.unmount() {
+                return HelperMessage::Error {
+                    code: "unmount_usb_failed".into(),
+                    message: format!("failed to cleanly unmount {}: {e}", part_dev.display()),
+                };
+            }
         }
     }
 
     emit_progress(writer, "done", 100.0, "Operation completed.");
     HelperMessage::Completed {
         message: format!(
-            "Partitioned and formatted {} ({} partition(s))",
+            "Partitioned and formatted {} ({} partition(s)){}",
             req.device_path.display(),
-            layout.partitions.len()
+            layout.partitions.len(),
+            deploy_summary
         ),
     }
 }

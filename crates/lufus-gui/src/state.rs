@@ -206,7 +206,9 @@ impl GuiState {
         let extra_partitions = ExtraPartitions {
             esp: is_wtg && self.partition_scheme == PartitionScheme::Gpt,
             msr: is_wtg && self.partition_scheme == PartitionScheme::Gpt,
-            uefi_ntfs: is_windows_iso && !is_wtg && self.filesystem == FileSystem::Ntfs,
+            uefi_ntfs: self.selected_iso.is_some()
+                && !is_wtg
+                && matches!(self.filesystem, FileSystem::Ntfs | FileSystem::ExFat),
             persistence_size_bytes: 0,
             bios_compat: false,
         };
@@ -229,6 +231,9 @@ impl GuiState {
                 .is_some_and(|r| r.disable_iso_mode),
             windows_option: is_windows_iso.then_some(self.windows_option),
             wue: is_windows_iso.then(|| self.wue.clone()),
+            linux_preconfig: (self.is_linux_iso()
+                && self.linux_option == LinuxImageOption::PreconfiguredUnattended)
+                .then(|| self.linux_preconfig.clone()),
             extra_partitions,
         })
     }

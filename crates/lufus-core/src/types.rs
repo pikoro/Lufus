@@ -178,6 +178,8 @@ pub struct FormatRequest {
     pub write_as_dd: bool,
     pub windows_option: Option<WindowsImageOption>,
     pub wue: Option<WueOptions>,
+    #[serde(default)]
+    pub linux_preconfig: Option<LinuxPreconfigOptions>,
     pub extra_partitions: ExtraPartitions,
 }
 

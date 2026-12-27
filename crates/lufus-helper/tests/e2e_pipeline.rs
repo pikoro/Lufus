@@ -80,6 +80,7 @@ fn e2e_helper_ipc_gpt_and_uefi_ntfs_layout() {
             write_as_dd: false,
             windows_option: None,
             wue: None,
+            linux_preconfig: None,
             extra_partitions: ExtraPartitions {
                 esp: false,
                 msr: false,

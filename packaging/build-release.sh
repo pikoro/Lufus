@@ -12,7 +12,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="0.2.0"
+VERSION="0.2.1"
 DEB_ARCH="$(dpkg --print-architecture 2>/dev/null || echo amd64)"
 UNAME_ARCH="$(uname -m)"
 DIST="${ROOT}/dist"

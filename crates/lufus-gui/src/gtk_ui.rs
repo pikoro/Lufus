@@ -1161,16 +1161,16 @@ fn update_entry_info(
 }
 
 fn resolve_helper_path() -> PathBuf {
-    let installed = PathBuf::from("/usr/libexec/lufus-helper");
-    if installed.is_file() {
-        return installed;
-    }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(sibling) = exe.parent().map(|p| p.join("lufus-helper")) {
             if sibling.is_file() {
                 return sibling;
             }
         }
+    }
+    let installed = PathBuf::from("/usr/libexec/lufus-helper");
+    if installed.is_file() {
+        return installed;
     }
     PathBuf::from("lufus-helper")
 }
